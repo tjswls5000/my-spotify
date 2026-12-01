@@ -9,12 +9,14 @@ import {
 } from '@nestjs/common';
 import {
   AudioQuality,
+  LyricsFormat,
   type AddLibraryFolderRequestDto,
   type DirectoryBrowseResponseDto,
   type DirectoryEntryDto,
   type LibraryFolderDto,
   type ScanResultDto,
   type TrackDto,
+  type TrackLyricsDto,
 } from '@my-spotify/shared-types';
 import { and, asc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
 import { parseFile } from 'music-metadata';
@@ -26,6 +28,7 @@ import {
 } from '../../database/schema.js';
 import { isSupportedAudioFile } from './audio-formats.js';
 import { CatalogScannerService } from './catalog-scanner.service.js';
+import { findSidecarLrcFile, parseLrcContent } from './lyrics.util.js';
 
 export interface ListTracksFilters {
   search?: string;
@@ -175,6 +178,72 @@ export class CatalogService {
       }
       throw new NotFoundException('Unable to read cover art from audio file');
     }
+  }
+
+  async getTrackLyrics(trackId: string): Promise<TrackLyricsDto | null> {
+    const record = await this.getTrackRecordById(trackId);
+
+    // 1. Prefer sidecar .lrc file alongside the audio file
+    const sidecarPath = await findSidecarLrcFile(record.filePath);
+    if (sidecarPath) {
+      try {
+        const rawLrc = await fs.readFile(sidecarPath, 'utf8');
+        const parsed = parseLrcContent(record.id, rawLrc, 'lrc_file');
+        if (parsed) {
+          return parsed;
+        }
+      } catch {
+        // fall through to embedded lyrics lookup
+      }
+    }
+
+    // 2. Fallback to embedded lyrics tags inside the audio file
+    try {
+      const metadata = await parseFile(record.filePath, { duration: false });
+      const embeddedLyrics = metadata.common.lyrics;
+      if (!embeddedLyrics || embeddedLyrics.length === 0) {
+        return null;
+      }
+
+      const firstEntry = embeddedLyrics[0];
+      if (!firstEntry) {
+        return null;
+      }
+
+      if (firstEntry.syncText && firstEntry.syncText.length > 0) {
+        const syncedLines = firstEntry.syncText
+          .map((item) => ({
+            timeSeconds:
+              typeof item.timestamp === 'number'
+                ? Math.max(0, Math.round(item.timestamp) / 1000)
+                : null,
+            text: item.text.trim(),
+          }))
+          .filter((line) => line.text.length > 0 || line.timeSeconds !== null);
+
+        if (syncedLines.length > 0) {
+          const isSynced = syncedLines.some(
+            (line) => line.timeSeconds !== null,
+          );
+          return {
+            trackId: record.id,
+            format: isSynced ? LyricsFormat.LRC : LyricsFormat.PLAIN,
+            synced: isSynced,
+            source: 'embedded',
+            lines: syncedLines,
+            rawText: syncedLines.map((line) => line.text).join('\n'),
+          };
+        }
+      }
+
+      if (typeof firstEntry.text === 'string' && firstEntry.text.trim()) {
+        return parseLrcContent(record.id, firstEntry.text, 'embedded');
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
   }
 
   async listLibraryFolders(): Promise<LibraryFolderDto[]> {

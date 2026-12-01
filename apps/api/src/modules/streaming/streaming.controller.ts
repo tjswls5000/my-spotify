@@ -5,9 +5,14 @@ import {
   Headers,
   HttpStatus,
   Param,
+  Query,
   Res,
 } from '@nestjs/common';
-import type { ApiResponse, StreamManifestDto } from '@my-spotify/shared-types';
+import type {
+  ApiResponse,
+  StreamManifestDto,
+  StreamingCapabilitiesDto,
+} from '@my-spotify/shared-types';
 import type { Response } from 'express';
 import { AllowQueryToken } from '../auth/public.decorator.js';
 import { StreamingService } from './streaming.service.js';
@@ -59,12 +64,60 @@ function parseByteRange(
 export class StreamingController {
   constructor(private readonly streamingService: StreamingService) {}
 
+  @Get('capabilities')
+  async getCapabilities(): Promise<ApiResponse<StreamingCapabilitiesDto>> {
+    const data = await this.streamingService.getCapabilities();
+    return { data };
+  }
+
   @Get(':trackId/manifest')
   async getManifest(
     @Param('trackId') trackId: string,
+    @Query('quality') quality?: string,
   ): Promise<ApiResponse<StreamManifestDto>> {
-    const data = await this.streamingService.getManifest(trackId);
+    const data = await this.streamingService.getManifest(trackId, quality);
     return { data };
+  }
+
+  @AllowQueryToken()
+  @Get(':trackId/hls/:quality/index.m3u8')
+  async getHlsPlaylist(
+    @Param('trackId') trackId: string,
+    @Param('quality') quality: string,
+    @Query('token') queryToken: string | undefined,
+    @Res() res: Response,
+  ): Promise<void> {
+    const playlist = await this.streamingService.getHlsPlaylist(
+      trackId,
+      quality,
+      queryToken,
+    );
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.status(HttpStatus.OK).send(playlist);
+  }
+
+  @AllowQueryToken()
+  @Get(':trackId/hls/:quality/segments/:segmentName')
+  async getHlsSegment(
+    @Param('trackId') trackId: string,
+    @Param('quality') quality: string,
+    @Param('segmentName') segmentName: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const segment = await this.streamingService.getHlsSegment(
+      trackId,
+      quality,
+      segmentName,
+    );
+    res.setHeader('Content-Type', 'video/mp2t');
+    res.setHeader('Content-Length', segment.sizeBytes);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.status(HttpStatus.OK);
+
+    const stream = fs.createReadStream(segment.filePath);
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
   }
 
   @AllowQueryToken()

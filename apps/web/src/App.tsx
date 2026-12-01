@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type Hls from 'hls.js';
 import {
+  AudioQuality,
   RepeatMode,
   ServiceStatus,
+  StreamingProtocol,
   type AuthResponseDto,
   type AuthStatusDto,
   type LibraryFolderDto,
@@ -9,6 +12,7 @@ import {
   type PlaybackStateDto,
   type PlaylistDto,
   type ScanResultDto,
+  type StreamingCapabilitiesDto,
   type TrackDto,
 } from '@my-spotify/shared-types';
 import {
@@ -23,14 +27,18 @@ import {
   fetchPlaylists,
   fetchRecentHistory,
   fetchResumeState,
+  fetchStreamingCapabilities,
+  fetchStreamManifest,
   fetchTracks,
   getStoredAuthTokens,
+  getStoredPreferredQuality,
   getStoredServerBaseUrl,
   recordPlaybackHistory,
   refreshAuthTokens,
   removeTrackFromPlaylist,
   reorderPlaylistTracks,
   resolveMediaUrl,
+  savePreferredQuality,
   saveResumeState,
   saveServerBaseUrl,
   setAuthExpiredHandler,
@@ -40,18 +48,22 @@ import {
 } from './api/client.ts';
 import { AuthModal } from './components/AuthModal.tsx';
 import { LibraryManagerModal } from './components/LibraryManagerModal.tsx';
-import { PlayerBar } from './components/PlayerBar.tsx';
+import { LyricsDrawer } from './components/LyricsDrawer.tsx';
+import { PlayerBar, type ActiveStreamMeta } from './components/PlayerBar.tsx';
 import { PlaylistModal } from './components/PlaylistModal.tsx';
 import { QueueDrawer } from './components/QueueDrawer.tsx';
+import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import {
   Sidebar,
   type ApiHealthState,
   type NavSection,
 } from './components/Sidebar.tsx';
 import { TrackList, type TrackRowItem } from './components/TrackList.tsx';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.ts';
 import { useMediaSession } from './hooks/useMediaSession.ts';
 import { usePlaybackQueue } from './hooks/usePlaybackQueue.ts';
 import './styles/features.css';
+import './styles/advanced.css';
 
 interface PlaylistModalState {
   isOpen: boolean;
@@ -64,6 +76,12 @@ const DEFAULT_AUTH_STATUS: AuthStatusDto = {
   authEnabled: false,
   userCount: 0,
   currentUser: null,
+};
+
+const DEFAULT_STREAMING_CAPABILITIES: StreamingCapabilitiesDto = {
+  ffmpegAvailable: false,
+  hlsSupported: false,
+  qualities: [AudioQuality.LOSSLESS],
 };
 
 const RESUME_SAVE_THROTTLE_MS = 5000;
@@ -95,6 +113,16 @@ export function App() {
   const [isLibraryModalOpen, setIsLibraryModalOpen] = useState<boolean>(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [isQueueOpen, setIsQueueOpen] = useState<boolean>(false);
+  const [isLyricsOpen, setIsLyricsOpen] = useState<boolean>(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] =
+    useState<boolean>(false);
+  const [preferredQuality, setPreferredQuality] = useState<AudioQuality>(() =>
+    getStoredPreferredQuality(),
+  );
+  const [streamingCapabilities, setStreamingCapabilities] =
+    useState<StreamingCapabilitiesDto>(DEFAULT_STREAMING_CAPABILITIES);
+  const [activeStreamMeta, setActiveStreamMeta] =
+    useState<ActiveStreamMeta | null>(null);
   const [playlistModal, setPlaylistModal] = useState<PlaylistModalState>({
     isOpen: false,
     mode: 'create',
@@ -139,10 +167,8 @@ export function App() {
   } = usePlaybackQueue();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const hlsInstanceRef = useRef<Hls | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const loadedTrackIdRef = useRef<string | null>(null);
-  const loadedServerUrlRef = useRef<string>(serverBaseUrl);
-  const loadedAuthRevisionRef = useRef<number>(authRevision);
 
   const playbackRef = useRef<PlaybackStateDto>(playback);
   const hasRestoredResumeRef = useRef<boolean>(false);
@@ -281,17 +307,22 @@ export function App() {
           fetchedTracks,
           fetchedPlaylists,
           fetchedHistory,
+          fetchedCapabilities,
         ] = await Promise.all([
           fetchLibraries(baseUrl, signal),
           fetchTracks(baseUrl, undefined, signal),
           fetchPlaylists(baseUrl, signal),
           fetchRecentHistory(baseUrl, 50, signal).catch(() => []),
+          fetchStreamingCapabilities(baseUrl, signal).catch(
+            () => DEFAULT_STREAMING_CAPABILITIES,
+          ),
         ]);
 
         setLibraries(fetchedLibraries);
         setTracks(fetchedTracks);
         setPlaylists(fetchedPlaylists);
         setRecentHistory(fetchedHistory);
+        setStreamingCapabilities(fetchedCapabilities);
         setIsLoadingTracks(false);
 
         // Auto-resume saved playback state once on initial load
@@ -639,36 +670,203 @@ export function App() {
     }
   }, [playback.volume]);
 
-  // Sync HTML5 <audio> src & playback state
+  // Load track audio source (HLS via hls.js / native HLS or Direct HTTP Range)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) {
       return;
     }
 
+    const destroyHls = () => {
+      if (hlsInstanceRef.current) {
+        hlsInstanceRef.current.destroy();
+        hlsInstanceRef.current = null;
+      }
+    };
+
     if (!currentTrack || isAuthLocked) {
+      destroyHls();
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
-      loadedTrackIdRef.current = null;
       return;
     }
 
-    const streamSrc = resolveMediaUrl(serverBaseUrl, currentTrack.streamUrl);
-    const trackChanged =
-      loadedTrackIdRef.current !== currentTrack.id ||
-      loadedServerUrlRef.current !== serverBaseUrl ||
-      loadedAuthRevisionRef.current !== authRevision;
+    const controller = new AbortController();
+    let cancelled = false;
 
-    if (trackChanged && streamSrc) {
-      loadedTrackIdRef.current = currentTrack.id;
-      loadedServerUrlRef.current = serverBaseUrl;
-      loadedAuthRevisionRef.current = authRevision;
-      audio.src = streamSrc;
+    const startPlaybackIfPlaying = () => {
+      if (!playbackRef.current.isPlaying || cancelled) {
+        return;
+      }
+      void audio.play().catch((error: unknown) => {
+        if (
+          cancelled ||
+          (error instanceof DOMException && error.name === 'AbortError')
+        ) {
+          return;
+        }
+        setPlaybackError('오디오 재생을 시작할 수 없습니다.');
+        setPlayback((prev) => ({ ...prev, isPlaying: false }));
+      });
+    };
+
+    const loadProgressiveStream = (
+      relativeUrl: string,
+      meta: ActiveStreamMeta,
+    ) => {
+      destroyHls();
+      const directSrc = resolveMediaUrl(serverBaseUrl, relativeUrl);
+      if (!directSrc || cancelled) {
+        return;
+      }
+      setActiveStreamMeta(meta);
+      audio.src = directSrc;
       audio.load();
+      startPlaybackIfPlaying();
+    };
+
+    const loadTrackSource = async () => {
+      let manifest;
+      try {
+        manifest = await fetchStreamManifest(
+          serverBaseUrl,
+          currentTrack.id,
+          preferredQuality,
+          controller.signal,
+        );
+      } catch {
+        if (cancelled) {
+          return;
+        }
+        loadProgressiveStream(currentTrack.streamUrl, {
+          protocol: StreamingProtocol.PROGRESSIVE,
+          quality: currentTrack.quality,
+          bitrateKbps: currentTrack.bitrateKbps,
+          transcoded: false,
+        });
+        return;
+      }
+
+      if (cancelled) {
+        return;
+      }
+
+      const resolvedUrl = resolveMediaUrl(serverBaseUrl, manifest.manifestUrl);
+      if (!resolvedUrl) {
+        return;
+      }
+
+      const streamMeta: ActiveStreamMeta = {
+        protocol: manifest.protocol,
+        quality: manifest.quality,
+        bitrateKbps: manifest.bitrateKbps,
+        transcoded: manifest.transcoded,
+      };
+
+      if (manifest.protocol === StreamingProtocol.HLS) {
+        const { default: HlsCtor } = await import('hls.js');
+        if (cancelled) {
+          return;
+        }
+
+        if (HlsCtor.isSupported()) {
+          destroyHls();
+          setIsBuffering(true);
+          setActiveStreamMeta(streamMeta);
+
+          const hls = new HlsCtor({
+            enableWorker: true,
+            lowLatencyMode: false,
+          });
+          hlsInstanceRef.current = hls;
+          hls.attachMedia(audio);
+
+          hls.on(HlsCtor.Events.MEDIA_ATTACHED, () => {
+            if (!cancelled) {
+              hls.loadSource(resolvedUrl);
+            }
+          });
+
+          hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+            if (cancelled) {
+              return;
+            }
+            if (pendingSeekSecondsRef.current !== null) {
+              audio.currentTime = Math.max(0, pendingSeekSecondsRef.current);
+              pendingSeekSecondsRef.current = null;
+            }
+            setIsBuffering(false);
+            startPlaybackIfPlaying();
+          });
+
+          hls.on(HlsCtor.Events.ERROR, (_event, data) => {
+            if (cancelled || !data.fatal) {
+              return;
+            }
+            if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR) {
+              hls.startLoad();
+              return;
+            }
+            if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+              return;
+            }
+            // Fatal fallback to progressive direct stream
+            loadProgressiveStream(currentTrack.streamUrl, {
+              protocol: StreamingProtocol.PROGRESSIVE,
+              quality: currentTrack.quality,
+              bitrateKbps: currentTrack.bitrateKbps,
+              transcoded: false,
+            });
+          });
+          return;
+        }
+
+        if (audio.canPlayType('application/vnd.apple.mpegurl')) {
+          loadProgressiveStream(manifest.manifestUrl, streamMeta);
+          return;
+        }
+
+        // Browser lacks both MSE and native HLS: fall back to direct stream
+        loadProgressiveStream(currentTrack.streamUrl, {
+          protocol: StreamingProtocol.PROGRESSIVE,
+          quality: currentTrack.quality,
+          bitrateKbps: currentTrack.bitrateKbps,
+          transcoded: false,
+        });
+        return;
+      }
+
+      loadProgressiveStream(manifest.manifestUrl, streamMeta);
+    };
+
+    void loadTrackSource();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      destroyHls();
+    };
+  }, [
+    authRevision,
+    currentTrack,
+    isAuthLocked,
+    preferredQuality,
+    serverBaseUrl,
+  ]);
+
+  // Sync play/pause state without tearing down the active HLS/Direct stream
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack || isAuthLocked) {
+      return;
     }
 
     if (playback.isPlaying) {
+      if (!audio.src && !hlsInstanceRef.current) {
+        return;
+      }
       void audio.play().catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') {
           return;
@@ -679,7 +877,31 @@ export function App() {
     } else {
       audio.pause();
     }
-  }, [authRevision, currentTrack, isAuthLocked, playback.isPlaying, serverBaseUrl]);
+  }, [currentTrack, isAuthLocked, playback.isPlaying]);
+
+  const handleSelectQuality = useCallback(
+    (nextQuality: AudioQuality) => {
+      if (nextQuality === preferredQuality) {
+        return;
+      }
+      if (audioRef.current && playbackRef.current.currentTrackId) {
+        const currentPos = audioRef.current.currentTime;
+        if (Number.isFinite(currentPos) && currentPos > 0) {
+          pendingSeekSecondsRef.current = currentPos;
+        }
+      }
+      savePreferredQuality(nextQuality);
+      setPreferredQuality(nextQuality);
+      const label =
+        nextQuality === AudioQuality.LOSSLESS
+          ? '원본 (Direct)'
+          : nextQuality === AudioQuality.HIGH
+            ? '고음질 (320kbps HLS)'
+            : '표준 (192kbps HLS)';
+      showBanner(`스트리밍 음질이 ${label}로 전환되었습니다.`);
+    },
+    [preferredQuality, showBanner],
+  );
 
   const stepTrack = useCallback(
     (direction: 1 | -1) => {
@@ -730,6 +952,22 @@ export function App() {
     setPlayback((prev) => ({ ...prev, positionSeconds: seconds }));
   }, []);
 
+  const handleSeekRelative = useCallback(
+    (deltaSeconds: number) => {
+      const maxDuration = audioDuration || currentTrack?.durationSeconds || 0;
+      const basePos =
+        audioRef.current?.currentTime ?? playbackRef.current.positionSeconds;
+      const nextPos = Math.max(
+        0,
+        maxDuration > 0
+          ? Math.min(maxDuration, basePos + deltaSeconds)
+          : basePos + deltaSeconds,
+      );
+      handleSeek(nextPos);
+    },
+    [audioDuration, currentTrack?.durationSeconds, handleSeek],
+  );
+
   const handleMediaPlay = useCallback(() => {
     setPlayback((prev) => {
       if (!prev.currentTrackId) {
@@ -773,32 +1011,11 @@ export function App() {
     onSeekTo: handleSeek,
   });
 
-  // Spacebar shortcut for play/pause
   const isAnyModalOpen =
-    isLibraryModalOpen || playlistModal.isOpen || isAuthModalOpen;
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isEditable =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.isContentEditable;
-
-      if (event.code === 'Space' && !isEditable && !isAnyModalOpen) {
-        event.preventDefault();
-        setPlayback((prev) => {
-          if (!prev.currentTrackId) {
-            return prev;
-          }
-          return { ...prev, isPlaying: !prev.isPlaying };
-        });
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAnyModalOpen]);
+    isLibraryModalOpen ||
+    playlistModal.isOpen ||
+    isAuthModalOpen ||
+    isShortcutsModalOpen;
 
   const recordHistorySilently = useCallback(
     (trackId: string, durationListenedSeconds: number, completed: boolean) => {
@@ -948,7 +1165,7 @@ export function App() {
     }
   };
 
-  const handleCycleRepeat = () => {
+  const handleCycleRepeat = useCallback(() => {
     setPlayback((prev) => {
       const order: RepeatMode[] = [
         RepeatMode.OFF,
@@ -960,24 +1177,108 @@ export function App() {
         order[(currentIndex + 1) % order.length] ?? RepeatMode.OFF;
       return { ...prev, repeatMode: nextMode };
     });
-  };
+  }, []);
 
-  const handleVolumeChange = (nextVolume: number) => {
+  const handleVolumeChange = useCallback((nextVolume: number) => {
     const clamped = Math.max(0, Math.min(1, nextVolume));
     if (clamped > 0) {
       setPreviousVolume(clamped);
     }
     setPlayback((prev) => ({ ...prev, volume: clamped }));
-  };
+  }, []);
 
-  const handleToggleMute = () => {
-    if (playback.volume > 0) {
-      setPreviousVolume(playback.volume);
+  const handleToggleMute = useCallback(() => {
+    if (playbackRef.current.volume > 0) {
+      setPreviousVolume(playbackRef.current.volume);
       setPlayback((prev) => ({ ...prev, volume: 0 }));
       return;
     }
     setPlayback((prev) => ({ ...prev, volume: previousVolume || 0.75 }));
-  };
+  }, [previousVolume]);
+
+  const handleToggleQueueDrawer = useCallback(() => {
+    setIsQueueOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsLyricsOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleLyricsDrawer = useCallback(() => {
+    setIsLyricsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsQueueOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseOverlays = useCallback(() => {
+    if (isShortcutsModalOpen) {
+      setIsShortcutsModalOpen(false);
+      return;
+    }
+    if (isLyricsOpen) {
+      setIsLyricsOpen(false);
+      return;
+    }
+    if (isQueueOpen) {
+      setIsQueueOpen(false);
+      return;
+    }
+    if (isLibraryModalOpen) {
+      setIsLibraryModalOpen(false);
+      return;
+    }
+    if (playlistModal.isOpen) {
+      setPlaylistModal({
+        isOpen: false,
+        mode: 'create',
+        playlist: null,
+        pendingTrack: null,
+      });
+      return;
+    }
+    if (isAuthModalOpen) {
+      setIsAuthModalOpen(false);
+    }
+  }, [
+    isAuthModalOpen,
+    isLibraryModalOpen,
+    isLyricsOpen,
+    isQueueOpen,
+    isShortcutsModalOpen,
+    playlistModal.isOpen,
+  ]);
+
+  useKeyboardShortcuts({
+    disabled: isAnyModalOpen,
+    hasActiveTrack: Boolean(playback.currentTrackId),
+    onTogglePlay: () =>
+      setPlayback((prev) =>
+        prev.currentTrackId ? { ...prev, isPlaying: !prev.isPlaying } : prev,
+      ),
+    onSeekRelative: handleSeekRelative,
+    onNextTrack: handleNextTrack,
+    onPrevTrack: handlePrevTrack,
+    onAdjustVolume: (delta) =>
+      handleVolumeChange(playbackRef.current.volume + delta),
+    onToggleMute: handleToggleMute,
+    onToggleShuffle: () =>
+      setPlayback((prev) => ({ ...prev, isShuffled: !prev.isShuffled })),
+    onCycleRepeat: handleCycleRepeat,
+    onToggleLyrics: handleToggleLyricsDrawer,
+    onToggleQueue: handleToggleQueueDrawer,
+    onFocusSearch: () => {
+      setActiveNav('search');
+      window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    },
+    onToggleShortcutsModal: () => setIsShortcutsModalOpen((prev) => !prev),
+    onEscape: handleCloseOverlays,
+  });
 
   // Queue handlers
   const handlePlayNext = useCallback(
@@ -1450,7 +1751,14 @@ export function App() {
         playbackError={playbackError}
         queueCount={upNext.length}
         isQueueOpen={isQueueOpen}
-        onToggleQueue={() => setIsQueueOpen((prev) => !prev)}
+        isLyricsOpen={isLyricsOpen}
+        preferredQuality={preferredQuality}
+        streamingCapabilities={streamingCapabilities}
+        activeStreamMeta={activeStreamMeta}
+        onSelectQuality={handleSelectQuality}
+        onToggleQueue={handleToggleQueueDrawer}
+        onToggleLyrics={handleToggleLyricsDrawer}
+        onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
         onTogglePlay={() =>
           setPlayback((prev) => ({ ...prev, isPlaying: !prev.isPlaying }))
         }
@@ -1483,6 +1791,21 @@ export function App() {
         onRemoveQueueItem={removeFromQueue}
         onMoveQueueItem={moveQueueItem}
         onClearQueue={clearQueue}
+      />
+
+      <LyricsDrawer
+        isOpen={isLyricsOpen}
+        onClose={() => setIsLyricsOpen(false)}
+        serverBaseUrl={serverBaseUrl}
+        currentTrack={currentTrack}
+        positionSeconds={playback.positionSeconds}
+        isAuthLocked={isAuthLocked}
+        onSeek={handleSeek}
+      />
+
+      <ShortcutsModal
+        isOpen={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
       />
 
       <LibraryManagerModal
