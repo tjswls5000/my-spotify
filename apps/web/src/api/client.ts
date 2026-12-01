@@ -1,30 +1,35 @@
-import type {
-  AddLibraryFolderRequestDto,
-  AddPlaylistTracksRequestDto,
-  ApiResponse,
-  AuthResponseDto,
-  AuthStatusDto,
-  AuthTokensDto,
-  CreatePlaylistRequestDto,
-  DirectoryBrowseResponseDto,
-  HealthCheckResponse,
-  LibraryFolderDto,
-  LoginRequestDto,
-  PlaybackHistoryEntryDto,
-  PlaylistDto,
-  RecordPlaybackHistoryRequestDto,
-  RefreshTokenRequestDto,
-  RegisterRequestDto,
-  ReorderPlaylistTracksRequestDto,
-  SavedPlaybackStateDto,
-  ScanResultDto,
-  TrackDto,
-  UpdatePlaybackStateRequestDto,
-  UpdatePlaylistRequestDto,
+import {
+  AudioQuality,
+  type AddLibraryFolderRequestDto,
+  type AddPlaylistTracksRequestDto,
+  type ApiResponse,
+  type AuthResponseDto,
+  type AuthStatusDto,
+  type AuthTokensDto,
+  type CreatePlaylistRequestDto,
+  type DirectoryBrowseResponseDto,
+  type HealthCheckResponse,
+  type LibraryFolderDto,
+  type LoginRequestDto,
+  type PlaybackHistoryEntryDto,
+  type PlaylistDto,
+  type RecordPlaybackHistoryRequestDto,
+  type RefreshTokenRequestDto,
+  type RegisterRequestDto,
+  type ReorderPlaylistTracksRequestDto,
+  type SavedPlaybackStateDto,
+  type ScanResultDto,
+  type StreamManifestDto,
+  type StreamingCapabilitiesDto,
+  type TrackDto,
+  type TrackLyricsDto,
+  type UpdatePlaybackStateRequestDto,
+  type UpdatePlaylistRequestDto,
 } from '@my-spotify/shared-types';
 
 const SERVER_URL_STORAGE_KEY = 'my-spotify:server-url';
 const AUTH_TOKENS_STORAGE_KEY = 'my-spotify:auth-tokens';
+const PREFERRED_QUALITY_STORAGE_KEY = 'my-spotify:preferred-quality';
 const ENV_DEFAULT_API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
 
@@ -647,3 +652,70 @@ export async function saveResumeState(
   );
   return response.data;
 }
+
+// Streaming Quality Preference, HLS Manifests & Lyrics
+export function getStoredPreferredQuality(): AudioQuality {
+  try {
+    const raw = window.localStorage.getItem(PREFERRED_QUALITY_STORAGE_KEY);
+    if (
+      raw === AudioQuality.LOSSLESS ||
+      raw === AudioQuality.HIGH ||
+      raw === AudioQuality.STANDARD
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return AudioQuality.LOSSLESS;
+}
+
+export function savePreferredQuality(quality: AudioQuality): AudioQuality {
+  try {
+    window.localStorage.setItem(PREFERRED_QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // ignore storage errors
+  }
+  return quality;
+}
+
+export async function fetchStreamingCapabilities(
+  serverBaseUrl: string,
+  signal?: AbortSignal,
+): Promise<StreamingCapabilitiesDto> {
+  const response = await requestJson<ApiResponse<StreamingCapabilitiesDto>>(
+    serverBaseUrl,
+    '/api/streaming/capabilities',
+    { method: 'GET', signal },
+  );
+  return response.data;
+}
+
+export async function fetchStreamManifest(
+  serverBaseUrl: string,
+  trackId: string,
+  quality: AudioQuality,
+  signal?: AbortSignal,
+): Promise<StreamManifestDto> {
+  const qs = `?quality=${encodeURIComponent(quality)}`;
+  const response = await requestJson<ApiResponse<StreamManifestDto>>(
+    serverBaseUrl,
+    `/api/streaming/${encodeURIComponent(trackId)}/manifest${qs}`,
+    { method: 'GET', signal },
+  );
+  return response.data;
+}
+
+export async function fetchTrackLyrics(
+  serverBaseUrl: string,
+  trackId: string,
+  signal?: AbortSignal,
+): Promise<TrackLyricsDto | null> {
+  const response = await requestJson<ApiResponse<TrackLyricsDto | null>>(
+    serverBaseUrl,
+    `/api/catalog/tracks/${encodeURIComponent(trackId)}/lyrics`,
+    { method: 'GET', signal },
+  );
+  return response.data;
+}
+

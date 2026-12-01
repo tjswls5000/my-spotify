@@ -325,3 +325,34 @@ export function CheckIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function LyricsIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" {...props}>
+      <path d="M5 6.5h14M5 11.5h10M5 16.5h7" strokeLinecap="round" />
+      <path d="M16.5 19v-6.5l4-1V17" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="15" cy="19" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function KeyboardIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" {...props}>
+      <rect x="2.5" y="5.5" width="19" height="13" rx="2.2" />
+      <path d="M6.5 9.5h1M10.5 9.5h1M14.5 9.5h1M17.5 9.5h.5M6.5 13h1M10.5 13h1M14.5 13h1M8 15.8h8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function SlidersIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" {...props}>
+      <path d="M4 7h16M4 12h16M4 17h16" strokeLinecap="round" />
+      <circle cx="9" cy="7" r="2" fill="var(--bg-player, #101215)" />
+      <circle cx="15" cy="12" r="2" fill="var(--bg-player, #101215)" />
+      <circle cx="11" cy="17" r="2" fill="var(--bg-player, #101215)" />
+    </svg>
+  );
+}
+

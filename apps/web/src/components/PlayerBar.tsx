@@ -1,12 +1,18 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   AudioQuality,
   RepeatMode,
+  StreamingProtocol,
   type PlaybackStateDto,
+  type StreamingCapabilitiesDto,
   type TrackDto,
 } from '@my-spotify/shared-types';
 import { resolveMediaUrl } from '../api/client.ts';
 import {
+  CheckIcon,
   HeartIcon,
+  KeyboardIcon,
+  LyricsIcon,
   MusicNoteIcon,
   PauseIcon,
   PlayIcon,
@@ -15,9 +21,17 @@ import {
   ShuffleIcon,
   SkipNextIcon,
   SkipPrevIcon,
+  SlidersIcon,
   VolumeIcon,
 } from './Icons.tsx';
 import { formatDuration } from '../utils/format.ts';
+
+export interface ActiveStreamMeta {
+  protocol: StreamingProtocol;
+  quality: AudioQuality;
+  bitrateKbps?: number;
+  transcoded: boolean;
+}
 
 interface PlayerBarProps {
   currentTrack: TrackDto | null;
@@ -28,7 +42,14 @@ interface PlayerBarProps {
   playbackError: string | null;
   queueCount: number;
   isQueueOpen: boolean;
+  isLyricsOpen: boolean;
+  preferredQuality: AudioQuality;
+  streamingCapabilities: StreamingCapabilitiesDto;
+  activeStreamMeta: ActiveStreamMeta | null;
+  onSelectQuality: (quality: AudioQuality) => void;
   onToggleQueue: () => void;
+  onToggleLyrics: () => void;
+  onOpenShortcuts: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -40,11 +61,37 @@ interface PlayerBarProps {
   onToggleLike: () => void;
 }
 
-const QUALITY_TEXT: Record<AudioQuality, string> = {
-  [AudioQuality.LOSSLESS]: 'Lossless',
-  [AudioQuality.HIGH]: 'High',
-  [AudioQuality.STANDARD]: 'Standard',
-};
+interface QualityOption {
+  quality: AudioQuality;
+  label: string;
+  shortLabel: string;
+  description: string;
+  requiresHls: boolean;
+}
+
+const QUALITY_OPTIONS: QualityOption[] = [
+  {
+    quality: AudioQuality.LOSSLESS,
+    label: '원본 (Lossless / Direct)',
+    shortLabel: '원본',
+    description: '트랜스코딩 없이 서버 원본 파일 직접 스트리밍',
+    requiresHls: false,
+  },
+  {
+    quality: AudioQuality.HIGH,
+    label: '고음질 (320kbps HLS)',
+    shortLabel: '320k',
+    description: 'ffmpeg AAC 320k · 48kHz 세그먼트 스트리밍',
+    requiresHls: true,
+  },
+  {
+    quality: AudioQuality.STANDARD,
+    label: '표준 음질 (192kbps HLS)',
+    shortLabel: '192k',
+    description: '데이터 절약 · ffmpeg AAC 192k 세그먼트 스트리밍',
+    requiresHls: true,
+  },
+];
 
 export function PlayerBar({
   currentTrack,
@@ -55,7 +102,14 @@ export function PlayerBar({
   playbackError,
   queueCount,
   isQueueOpen,
+  isLyricsOpen,
+  preferredQuality,
+  streamingCapabilities,
+  activeStreamMeta,
+  onSelectQuality,
   onToggleQueue,
+  onToggleLyrics,
+  onOpenShortcuts,
   onTogglePlay,
   onPrev,
   onNext,
@@ -66,11 +120,62 @@ export function PlayerBar({
   onToggleMute,
   onToggleLike,
 }: PlayerBarProps) {
+  const [isQualityMenuOpen, setIsQualityMenuOpen] = useState(false);
+  const qualityMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isQualityMenuOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        qualityMenuRef.current &&
+        !qualityMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsQualityMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsQualityMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isQualityMenuOpen]);
+
   const duration = durationSeconds || currentTrack?.durationSeconds || 0;
   const progressPercent =
     duration > 0 ? Math.min(100, (playback.positionSeconds / duration) * 100) : 0;
   const volumePercent = Math.round(playback.volume * 100);
   const coverSrc = resolveMediaUrl(serverBaseUrl, currentTrack?.coverUrl ?? null);
+
+  const isHlsActive = activeStreamMeta?.protocol === StreamingProtocol.HLS;
+  const qualityButtonLabel = (() => {
+    if (isHlsActive && activeStreamMeta?.bitrateKbps) {
+      return `${activeStreamMeta.bitrateKbps}k`;
+    }
+    if (preferredQuality === AudioQuality.LOSSLESS) {
+      if (currentTrack?.quality === AudioQuality.LOSSLESS) {
+        return 'FLAC';
+      }
+      if (currentTrack?.bitrateKbps) {
+        return `${currentTrack.bitrateKbps}k`;
+      }
+      return '원본';
+    }
+    const matched = QUALITY_OPTIONS.find(
+      (opt) => opt.quality === preferredQuality,
+    );
+    return matched?.shortLabel ?? '원본';
+  })();
 
   return (
     <footer className="player-bar" aria-label="Audio playback controls">
@@ -97,7 +202,9 @@ export function PlayerBar({
                 {playbackError
                   ? playbackError
                   : isBuffering
-                    ? '스트리밍 버퍼링 중...'
+                    ? isHlsActive
+                      ? 'HLS 트랜스코딩 · 버퍼링 중...'
+                      : '스트리밍 버퍼링 중...'
                     : currentTrack.artist}
               </span>
             </div>
@@ -130,7 +237,7 @@ export function PlayerBar({
             onClick={onToggleShuffle}
             aria-label="셔플 토글"
             aria-pressed={playback.isShuffled}
-            title="셔플"
+            title="셔플 (S)"
           >
             <ShuffleIcon className="icon-sm" />
           </button>
@@ -142,7 +249,7 @@ export function PlayerBar({
             disabled={!currentTrack}
             onClick={onPrev}
             aria-label="이전 트랙"
-            title="이전 트랙"
+            title="이전 트랙 (P)"
           >
             <SkipPrevIcon className="icon-md" />
           </button>
@@ -154,7 +261,7 @@ export function PlayerBar({
             disabled={!currentTrack}
             onClick={onTogglePlay}
             aria-label={playback.isPlaying ? '일시정지' : '재생'}
-            title={playback.isPlaying ? '일시정지 (Space)' : '재생 (Space)'}
+            title={playback.isPlaying ? '일시정지 (Space / K)' : '재생 (Space / K)'}
           >
             {playback.isPlaying ? (
               <PauseIcon className="icon-sm" />
@@ -170,7 +277,7 @@ export function PlayerBar({
             disabled={!currentTrack}
             onClick={onNext}
             aria-label="다음 트랙"
-            title="다음 트랙"
+            title="다음 트랙 (N)"
           >
             <SkipNextIcon className="icon-md" />
           </button>
@@ -183,7 +290,7 @@ export function PlayerBar({
             }`}
             onClick={onCycleRepeat}
             aria-label={`반복 모드: ${playback.repeatMode}`}
-            title={`반복 모드: ${playback.repeatMode}`}
+            title={`반복 모드: ${playback.repeatMode} (R)`}
           >
             <RepeatIcon className="icon-sm" />
             {playback.repeatMode === RepeatMode.ONE && (
@@ -216,12 +323,92 @@ export function PlayerBar({
       </div>
 
       <div className="player-right">
-        {currentTrack && (
-          <span className={`quality-pill is-${currentTrack.quality}`}>
-            {QUALITY_TEXT[currentTrack.quality]}
-            {currentTrack.bitrateKbps ? ` · ${currentTrack.bitrateKbps}k` : ''}
-          </span>
-        )}
+        <div className="quality-selector-wrap" ref={qualityMenuRef}>
+          <button
+            id="btn-player-quality"
+            type="button"
+            className={`quality-trigger-btn ${
+              preferredQuality === AudioQuality.LOSSLESS ? 'is-lossless' : 'is-hls'
+            }`}
+            onClick={() => setIsQualityMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={isQualityMenuOpen}
+            title="스트리밍 음질 및 HLS 트랜스코딩 설정"
+          >
+            <SlidersIcon className="icon-xs" />
+            <span>{qualityButtonLabel}</span>
+            {isHlsActive && <span className="quality-protocol-tag">HLS</span>}
+          </button>
+
+          {isQualityMenuOpen && (
+            <div
+              className="quality-popover"
+              role="menu"
+              aria-label="스트리밍 음질 선택"
+            >
+              <div className="quality-popover-header">
+                <span className="quality-popover-title">스트리밍 음질</span>
+                <span className="quality-popover-status">
+                  {streamingCapabilities.hlsSupported
+                    ? 'ffmpeg HLS 활성'
+                    : 'Direct 전용'}
+                </span>
+              </div>
+
+              {QUALITY_OPTIONS.map((option) => {
+                const isDisabled =
+                  option.requiresHls && !streamingCapabilities.hlsSupported;
+                const isSelected = preferredQuality === option.quality;
+
+                return (
+                  <button
+                    key={option.quality}
+                    id={`btn-quality-${option.quality}`}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    disabled={isDisabled}
+                    className={`quality-option-btn ${
+                      isSelected ? 'is-selected' : ''
+                    }`}
+                    onClick={() => {
+                      onSelectQuality(option.quality);
+                      setIsQualityMenuOpen(false);
+                    }}
+                  >
+                    <span className="quality-option-copy">
+                      <span className="quality-option-label">{option.label}</span>
+                      <span className="quality-option-desc">
+                        {isDisabled
+                          ? '서버에 ffmpeg가 설치되어 있지 않습니다'
+                          : option.description}
+                      </span>
+                    </span>
+                    {isSelected && (
+                      <CheckIcon className="icon-xs quality-option-check" />
+                    )}
+                  </button>
+                );
+              })}
+
+              <p className="quality-popover-footnote">
+                재생 중 음질을 변경해도 현재 재생 위치에서 자연스럽게 이어집니다.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <button
+          id="btn-player-lyrics"
+          type="button"
+          className={`icon-button ${isLyricsOpen ? 'is-accent' : ''}`}
+          onClick={onToggleLyrics}
+          aria-label="가사 패널 열기"
+          aria-pressed={isLyricsOpen}
+          title="가사 (.lrc 싱크 · L)"
+        >
+          <LyricsIcon className="icon-sm" />
+        </button>
 
         <button
           id="btn-player-queue"
@@ -234,8 +421,8 @@ export function PlayerBar({
           aria-pressed={isQueueOpen}
           title={
             queueCount > 0
-              ? `재생 대기열 (${queueCount}곡 대기 중)`
-              : '재생 대기열'
+              ? `재생 대기열 (${queueCount}곡 대기 중 · Q)`
+              : '재생 대기열 (Q)'
           }
         >
           <QueueListIcon className="icon-sm" />
@@ -246,6 +433,17 @@ export function PlayerBar({
           )}
         </button>
 
+        <button
+          id="btn-player-shortcuts"
+          type="button"
+          className="icon-button"
+          onClick={onOpenShortcuts}
+          aria-label="키보드 단축키 안내"
+          title="키보드 단축키 (?)"
+        >
+          <KeyboardIcon className="icon-sm" />
+        </button>
+
         <div className="volume-control">
           <button
             id="btn-player-mute"
@@ -253,6 +451,7 @@ export function PlayerBar({
             className="icon-button"
             onClick={onToggleMute}
             aria-label={playback.volume === 0 ? '음소거 해제' : '음소거'}
+            title="음소거 (M)"
           >
             <VolumeIcon className="icon-sm" muted={playback.volume === 0} />
           </button>
