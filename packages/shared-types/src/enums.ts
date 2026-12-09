@@ -21,6 +21,11 @@ export enum StreamingProtocol {
   PROGRESSIVE = 'progressive',
 }
 
+export enum LyricsFormat {
+  LRC = 'lrc',
+  PLAIN = 'plain',
+}
+
 export enum UserRole {
   USER = 'user',
   ADMIN = 'admin',

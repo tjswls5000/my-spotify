@@ -19,6 +19,7 @@ import type {
   ScanLibraryRequestDto,
   ScanResultDto,
   TrackDto,
+  TrackLyricsDto,
 } from '@my-spotify/shared-types';
 import type { Response } from 'express';
 import { AllowQueryToken } from '../auth/public.decorator.js';
@@ -64,6 +65,14 @@ export class CatalogController {
     res.setHeader('Content-Type', cover.format);
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.send(Buffer.from(cover.data));
+  }
+
+  @Get('tracks/:id/lyrics')
+  async getTrackLyrics(
+    @Param('id') id: string,
+  ): Promise<ApiResponse<TrackLyricsDto | null>> {
+    const data = await this.catalogService.getTrackLyrics(id);
+    return { data };
   }
 
   @Get('libraries')

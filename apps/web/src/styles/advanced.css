@@ -1,0 +1,421 @@
+/* Step 5: HLS Quality Selector, Synced LRC Lyrics Drawer, and Keyboard Shortcuts Modal */
+
+/* Quality Selector Popover in PlayerBar */
+.quality-selector-wrap {
+  position: relative;
+}
+
+.quality-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: hsla(0 0% 100% / 0.05);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.quality-trigger-btn:hover {
+  background: hsla(0 0% 100% / 0.1);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.quality-trigger-btn.is-lossless {
+  background: var(--accent-soft);
+  border-color: hsla(141 73% 42% / 0.28);
+  color: var(--accent);
+}
+
+.quality-trigger-btn.is-hls {
+  color: var(--text-primary);
+}
+
+.quality-protocol-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: hsla(0 0% 100% / 0.08);
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.quality-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  z-index: 45;
+  width: 264px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quality-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
+}
+
+.quality-popover-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.quality-popover-status {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  color: var(--text-muted);
+}
+
+.quality-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.quality-option-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.quality-option-btn.is-selected {
+  background: var(--accent-soft);
+}
+
+.quality-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.quality-option-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.quality-option-btn.is-selected .quality-option-label {
+  color: var(--accent);
+}
+
+.quality-option-desc {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.quality-option-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.quality-popover-footnote {
+  margin: 6px 4px 2px;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* Synced Lyrics Drawer */
+.lyrics-drawer-panel {
+  width: min(440px, 100vw);
+}
+
+.lyrics-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lyrics-pill-toggle {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: hsla(0 0% 100% / 0.04);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.lyrics-pill-toggle.is-active {
+  background: var(--accent-soft);
+  border-color: hsla(141 73% 42% / 0.35);
+  color: var(--accent);
+}
+
+.lyrics-track-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: hsla(0 0% 100% / 0.02);
+  flex-shrink: 0;
+}
+
+.lyrics-track-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.lyrics-track-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lyrics-track-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lyrics-track-artist {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lyrics-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 18px 40px;
+}
+
+.lyrics-lines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lyric-line {
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  line-height: 1.5;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease;
+}
+
+.lyric-line.is-synced {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lyric-line.is-synced:hover {
+  background: hsla(0 0% 100% / 0.06);
+  color: var(--text-primary);
+}
+
+.lyric-line.is-synced.is-past {
+  color: var(--text-muted);
+}
+
+.lyric-line.is-synced.is-active {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.lyric-line.is-synced.is-active .lyric-timestamp {
+  color: var(--accent);
+}
+
+.lyric-timestamp {
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  min-width: 36px;
+}
+
+.lyric-text {
+  flex: 1;
+  min-width: 0;
+  word-break: keep-all;
+}
+
+.lyric-line.is-plain {
+  font-size: 0.94rem;
+  color: var(--text-secondary);
+  padding: 4px 8px;
+}
+
+.lyrics-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 280px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.lyrics-empty-icon {
+  width: 34px;
+  height: 34px;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.lyrics-empty-state p {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.lyrics-empty-state span {
+  font-size: 0.8rem;
+  line-height: 1.55;
+  max-width: 34ch;
+  color: var(--text-muted);
+}
+
+.lyrics-empty-state code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+/* Keyboard Shortcuts Modal */
+.shortcuts-modal-card {
+  width: min(640px, 100%);
+}
+
+.shortcuts-header-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--accent);
+}
+
+.shortcuts-header-title .modal-title {
+  color: var(--text-primary);
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shortcuts-group-title {
+  margin: 0;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.shortcuts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.shortcut-label {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  box-shadow: inset 0 -1px 0 hsla(0 0% 100% / 0.08);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+@media (max-width: 680px) {
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+}
